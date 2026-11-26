@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include "host/ble_hs.h"
 #include "ble/device_parser.h" 
 
@@ -22,16 +23,27 @@ esp_err_t   ble_adv_instance_start(ble_adv_instance_t *inst);
 
 /**
  * Update the simulated GATT characteristic value in RAM (char_context_t) and
- * schedule notifications only for centrals that have subscribed (NimBLE
- * ble_gatts_chr_updated). Does not re-run Lua on_write handlers.
+ * queue a notify or indication for centrals that have subscribed. Each call
+ * snapshots its own payload. Indications are sent one at a time after the
+ * central confirms. Does not re-run Lua on_write handlers.
  *
  * @param val_handle   Registered characteristic value handle
  * @param data         New value bytes (may be NULL if data_len == 0)
  * @param data_len     Length of data
  * @return             0 on success, BLE_HS_ENOENT if unknown handle / no server,
- *                     BLE_HS_ENOMEM on realloc failure, BLE_HS_EINVAL if
- *                     data_len > 0 but data is NULL
+ *                     BLE_HS_ENOMEM on realloc failure or when 16 payloads are
+ *                     already waiting, BLE_HS_EINVAL if data_len > 0 but data
+ *                     is NULL
  */
 int ble_sim_chr_update_value_and_notify(uint16_t val_handle,
                                         const uint8_t *data,
                                         uint16_t data_len);
+
+// Drop queued notifies and subscription records. Call on disconnect and failed connect.
+void ble_sim_txq_reset(void);
+
+// Record CCCD state, including restore-on-reconnect (reason 3). Both flags clear frees the record.
+void ble_sim_txq_on_subscribe(uint16_t attr_handle, bool notify, bool indicate);
+
+// Indication finished (confirmation, error, or timeout). Status 0 and notifications are ignored.
+void ble_sim_txq_on_notify_tx(int status, bool indication);

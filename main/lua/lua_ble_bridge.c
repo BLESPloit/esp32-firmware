@@ -981,8 +981,8 @@ static uint16_t sim_find_chr_handle(const char *svc_uuid_str,
 
 // Peripheral-side notify: ble_notify(svc_uuid, chr_uuid, hex_string)
 // data argument is always a hex-encoded string, e.g. "0011aabbcc"
-// Updates the simulated characteristic value (char_context_t) then calls
-// ble_gatts_chr_updated so only subscribed centrals receive an ATT notify.
+// Updates the simulated characteristic value (char_context_t) and queues a
+// snapshot for subscribed centrals. Indications are paced on confirmation.
 // Returns true, or false + error_string
 static int lua_ble_notify(lua_State *L) {
     const char *svc_uuid = luaL_checkstring(L, 1);

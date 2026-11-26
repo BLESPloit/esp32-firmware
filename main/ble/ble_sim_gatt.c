@@ -1,10 +1,14 @@
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "esp_log.h"
 #include "host/ble_hs.h"
+#include "host/ble_hs_mbuf.h"
 #include "host/ble_gatt.h"
 #include "host/ble_uuid.h"
+#include "nimble/nimble_port.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include "services/bas/ble_svc_bas.h"
@@ -148,6 +152,348 @@ bool ble_sim_lookup_chr_by_val_handle(uint16_t val_handle, char *svc_uuid_out,
     return false;
 }
 
+// One outstanding indication per connection, and ble_gatts_chr_updated() only
+// sets a dirty bit that the host reads after on_write returns. Two ble_notify
+// calls in that window used to collapse into the second payload. Snapshot each
+// payload instead, and do not call ble_gatts_chr_updated(): its dirty bit would
+// make ble_gatts_send_next_indicate() emit an extra indication from the store.
+#define SIM_TXQ_MAX 16
+
+extern uint16_t sim_conn_handle;
+
+typedef struct sim_txq_node {
+    struct sim_txq_node *next;
+    uint16_t attr;
+    uint16_t len;
+    bool indicate;
+    uint8_t data[];
+} sim_txq_node_t;
+
+typedef struct sim_sub {
+    struct sim_sub *next;
+    uint16_t attr;
+    bool notify;
+    bool indicate;
+} sim_sub_t;
+
+static sim_txq_node_t *s_txq_head;
+static sim_txq_node_t *s_txq_tail;
+static int s_txq_count;
+static bool s_indicate_in_flight;
+static bool s_draining;
+static sim_sub_t *s_subs;
+static SemaphoreHandle_t s_txq_mu;
+static struct ble_npl_event s_txq_ev;
+static bool s_txq_ev_ready;
+
+static bool txq_ensure(void)
+{
+    if (s_txq_mu) {
+        return true;
+    }
+    s_txq_mu = xSemaphoreCreateMutex();
+    return s_txq_mu != NULL;
+}
+
+static void txq_drain(void);
+
+static void txq_event_cb(struct ble_npl_event *ev)
+{
+    (void)ev;
+    txq_drain();
+}
+
+static void txq_kick(void)
+{
+    if (!s_txq_ev_ready) {
+        ble_npl_event_init(&s_txq_ev, txq_event_cb, NULL);
+        s_txq_ev_ready = true;
+    }
+    if (!ble_npl_event_is_queued(&s_txq_ev)) {
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_txq_ev);
+    }
+}
+
+static void txq_push_front_locked(sim_txq_node_t *node)
+{
+    node->next = s_txq_head;
+    s_txq_head = node;
+    if (!s_txq_tail) {
+        s_txq_tail = node;
+    }
+    s_txq_count++;
+}
+
+static sim_sub_t *txq_find_sub_locked(uint16_t attr)
+{
+    for (sim_sub_t *sub = s_subs; sub; sub = sub->next) {
+        if (sub->attr == attr) {
+            return sub;
+        }
+    }
+    return NULL;
+}
+
+static void txq_free_all_locked(void)
+{
+    while (s_txq_head) {
+        sim_txq_node_t *node = s_txq_head;
+        s_txq_head = node->next;
+        free(node);
+    }
+    s_txq_tail = NULL;
+    s_txq_count = 0;
+    s_indicate_in_flight = false;
+
+    while (s_subs) {
+        sim_sub_t *sub = s_subs;
+        s_subs = sub->next;
+        free(sub);
+    }
+}
+
+void ble_sim_txq_reset(void)
+{
+    if (!s_txq_mu) {
+        return;
+    }
+    xSemaphoreTake(s_txq_mu, portMAX_DELAY);
+    txq_free_all_locked();
+    xSemaphoreGive(s_txq_mu);
+}
+
+void ble_sim_txq_on_subscribe(uint16_t attr_handle, bool notify, bool indicate)
+{
+    if (!txq_ensure()) {
+        ESP_LOGW(TAG, "txq subscribe: no mutex");
+        return;
+    }
+
+    xSemaphoreTake(s_txq_mu, portMAX_DELAY);
+    sim_sub_t *sub = txq_find_sub_locked(attr_handle);
+    if (!notify && !indicate) {
+        sim_sub_t **link = &s_subs;
+        while (*link) {
+            if ((*link)->attr == attr_handle) {
+                sim_sub_t *dead = *link;
+                *link = dead->next;
+                free(dead);
+                break;
+            }
+            link = &(*link)->next;
+        }
+        xSemaphoreGive(s_txq_mu);
+        return;
+    }
+
+    if (!sub) {
+        sub = malloc(sizeof(*sub));
+        if (!sub) {
+            xSemaphoreGive(s_txq_mu);
+            ESP_LOGW(TAG, "txq subscribe: OOM attr=%u", attr_handle);
+            return;
+        }
+        sub->attr = attr_handle;
+        sub->next = s_subs;
+        s_subs = sub;
+    }
+    sub->notify = notify;
+    sub->indicate = indicate;
+    xSemaphoreGive(s_txq_mu);
+}
+
+static bool txq_wants_tx(uint16_t attr, bool *indicate_out)
+{
+    if (!s_txq_mu) {
+        return false;
+    }
+    xSemaphoreTake(s_txq_mu, portMAX_DELAY);
+    sim_sub_t *sub = txq_find_sub_locked(attr);
+    bool wants = false;
+    if (sub && (sub->notify || sub->indicate)) {
+        wants = true;
+        // NimBLE sends a notification when both CCCD bits are set.
+        *indicate_out = sub->indicate && !sub->notify;
+    }
+    xSemaphoreGive(s_txq_mu);
+    return wants;
+}
+
+static int txq_enqueue(uint16_t attr, const uint8_t *data, uint16_t len, bool indicate)
+{
+    if (!txq_ensure()) {
+        return BLE_HS_ENOMEM;
+    }
+
+    xSemaphoreTake(s_txq_mu, portMAX_DELAY);
+    if (s_txq_count >= SIM_TXQ_MAX) {
+        xSemaphoreGive(s_txq_mu);
+        return BLE_HS_ENOMEM;
+    }
+
+    sim_txq_node_t *node = malloc(sizeof(*node) + len);
+    if (!node) {
+        xSemaphoreGive(s_txq_mu);
+        return BLE_HS_ENOMEM;
+    }
+    node->next = NULL;
+    node->attr = attr;
+    node->len = len;
+    node->indicate = indicate;
+    if (len > 0) {
+        memcpy(node->data, data, len);
+    }
+    if (s_txq_tail) {
+        s_txq_tail->next = node;
+    } else {
+        s_txq_head = node;
+    }
+    s_txq_tail = node;
+    s_txq_count++;
+    xSemaphoreGive(s_txq_mu);
+
+    txq_kick();
+    return 0;
+}
+
+static void txq_finish_drain(void)
+{
+    xSemaphoreTake(s_txq_mu, portMAX_DELAY);
+    s_draining = false;
+    xSemaphoreGive(s_txq_mu);
+}
+
+static void txq_drain(void)
+{
+    if (!s_txq_mu) {
+        return;
+    }
+
+    xSemaphoreTake(s_txq_mu, portMAX_DELAY);
+    if (s_draining) {
+        xSemaphoreGive(s_txq_mu);
+        return;
+    }
+    s_draining = true;
+    xSemaphoreGive(s_txq_mu);
+
+    for (;;) {
+        xSemaphoreTake(s_txq_mu, portMAX_DELAY);
+        sim_txq_node_t *node = s_txq_head;
+        if (!node || (node->indicate && s_indicate_in_flight)) {
+            s_draining = false;
+            xSemaphoreGive(s_txq_mu);
+            return;
+        }
+        s_txq_head = node->next;
+        if (!s_txq_head) {
+            s_txq_tail = NULL;
+        }
+        s_txq_count--;
+        uint16_t conn = sim_conn_handle;
+        if (node->indicate) {
+            s_indicate_in_flight = true;
+        }
+        xSemaphoreGive(s_txq_mu);
+
+        if (conn == BLE_HS_CONN_HANDLE_NONE) {
+            bool indicate = node->indicate;
+            free(node);
+            if (indicate) {
+                xSemaphoreTake(s_txq_mu, portMAX_DELAY);
+                s_indicate_in_flight = false;
+                xSemaphoreGive(s_txq_mu);
+            }
+            continue;
+        }
+
+        static const uint8_t empty_byte = 0;
+        struct os_mbuf *om = ble_hs_mbuf_from_flat(
+            node->len ? node->data : &empty_byte, node->len);
+        if (!om) {
+            ESP_LOGW(TAG, "txq: mbuf OOM attr=%u len=%u", node->attr, node->len);
+            xSemaphoreTake(s_txq_mu, portMAX_DELAY);
+            if (node->indicate) {
+                s_indicate_in_flight = false;
+            }
+            txq_push_front_locked(node);
+            s_draining = false;
+            xSemaphoreGive(s_txq_mu);
+            return;
+        }
+
+        ESP_LOGI(TAG, "txq %s attr=%u len=%u",
+                 node->indicate ? "indicate" : "notify", node->attr, node->len);
+        if (node->len > 0) {
+            ESP_LOG_BUFFER_HEX(TAG, node->data, node->len);
+        }
+
+        uint16_t attr = node->attr;
+        bool indicate = node->indicate;
+        int rc = indicate
+            ? ble_gatts_indicate_custom(conn, attr, om)
+            : ble_gatts_notify_custom(conn, attr, om);
+
+        if (rc != 0) {
+            ESP_LOGW(TAG, "txq %s failed attr=%u rc=%d",
+                     indicate ? "indicate" : "notify", attr, rc);
+            if (rc == BLE_HS_ENOMEM) {
+                xSemaphoreTake(s_txq_mu, portMAX_DELAY);
+                if (indicate) {
+                    s_indicate_in_flight = false;
+                }
+                txq_push_front_locked(node);
+                s_draining = false;
+                xSemaphoreGive(s_txq_mu);
+                return;
+            }
+            free(node);
+            if (indicate) {
+                xSemaphoreTake(s_txq_mu, portMAX_DELAY);
+                s_indicate_in_flight = false;
+                xSemaphoreGive(s_txq_mu);
+            }
+            if (rc == BLE_HS_ENOTCONN || rc == BLE_HS_ETIMEOUT) {
+                txq_finish_drain();
+                return;
+            }
+            continue;
+        }
+
+        free(node);
+        if (indicate) {
+            // Wait for the central's confirmation before the next indication.
+            // Notifications queued behind it stay put so order is preserved.
+            txq_finish_drain();
+            return;
+        }
+    }
+}
+
+void ble_sim_txq_on_notify_tx(int status, bool indication)
+{
+    if (!indication || status == 0 || !s_txq_mu) {
+        return;
+    }
+
+    xSemaphoreTake(s_txq_mu, portMAX_DELAY);
+    s_indicate_in_flight = false;
+    bool draining = s_draining;
+    xSemaphoreGive(s_txq_mu);
+
+    // Status 0 is the synchronous "handed to the controller" callback.
+    // A non-zero status from inside drain is handled by the sender.
+    // Timeout and link loss also terminate the connection; sending another
+    // indication would run while NimBLE still holds indicate_val_handle.
+    // Do not drain inline: this callback runs inside the indication
+    // confirmation, before that procedure is freed. Starting the next
+    // indicate here re-enters the GAP handler on the 4 KB host stack.
+    if (draining || status == BLE_HS_ETIMEOUT || status == BLE_HS_ENOTCONN) {
+        return;
+    }
+    txq_kick();
+}
+
 int ble_sim_chr_update_value_and_notify(uint16_t val_handle,
                                         const uint8_t *data,
                                         uint16_t data_len)
@@ -197,8 +543,14 @@ int ble_sim_chr_update_value_and_notify(uint16_t val_handle,
     }
     found->data_len = data_len;
 
-    ble_gatts_chr_updated(val_handle);
-    return 0;
+    bool indicate = false;
+    if (!txq_wants_tx(val_handle, &indicate)) {
+        return 0;
+    }
+    if (sim_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+        return 0;
+    }
+    return txq_enqueue(val_handle, data, data_len, indicate);
 }
 
 // Sends a relay write request — fire-and-forget (no blocking wait)

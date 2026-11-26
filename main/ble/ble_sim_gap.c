@@ -768,6 +768,7 @@ int ble_sim_gap_event(struct ble_gap_event *event, void *arg)
             lua_call_handler_async("on_connected", NULL);
         } else {
             // Connection failed — resume advertising
+            ble_sim_txq_reset();
             sim_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             ble_sim_maybe_restart_advertising("CONNECT_failed");
         }
@@ -784,6 +785,7 @@ int ble_sim_gap_event(struct ble_gap_event *event, void *arg)
                 xTimerStart(inst->rotation_timer, 0);
         }
         ble_sim_maybe_restart_advertising("DISCONNECT");
+        ble_sim_txq_reset();
         sim_conn_handle = BLE_HS_CONN_HANDLE_NONE;
         lua_call_handler_async("on_disconnected", NULL);
         break;
@@ -859,6 +861,8 @@ int ble_sim_gap_event(struct ble_gap_event *event, void *arg)
                 os_mbuf_free_chain(om);
             }
         }
+        ble_sim_txq_on_notify_tx(event->notify_tx.status,
+                                 event->notify_tx.indication != 0);
         return 0;
     }
 
@@ -890,6 +894,10 @@ int ble_sim_gap_event(struct ble_gap_event *event, void *arg)
             (uint8_t)event->subscribe.cur_notify,
             (uint8_t)event->subscribe.prev_indicate,
             (uint8_t)event->subscribe.cur_indicate);
+
+        ble_sim_txq_on_subscribe(event->subscribe.attr_handle,
+                                 event->subscribe.cur_notify != 0,
+                                 event->subscribe.cur_indicate != 0);
 
         return 0;
     }
