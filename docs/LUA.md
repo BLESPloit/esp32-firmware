@@ -181,7 +181,7 @@ BLE peripheral (advertising profile **`id`** values come from **`peripheral/adv.
 
 | Function | Description |
 |----------|-------------|
-| `ble_notify(svc_uuid, chr_uuid, hex_str)` → ok [, err] | Decode `hex_str`, update characteristic backing value, notify subscribers. |
+| `ble_notify(svc_uuid, chr_uuid, hex_str)` → ok [, err] | Decode `hex_str`, update characteristic backing value, and queue a notify or indication for subscribers. Back-to-back calls are queued; indications are sent after each central confirmation. |
 | `ble_notify_raw(svc_uuid, chr_uuid, hex_str)` → ok [, err] | Send notify PDU without updating backing store; connectivity required. Does not honor CCCD (may transmit unsafely — see source comments). |
 | `adv_set_data(profile_id, adv_hex [, scan_rsp_hex])` → ok [, err] | Replace raw adv (+ optional scan response) hex for advertising profile id. On iOS Local Sim, a dropped AD type returns `false` and the reason. |
 | `platform()` → string | `"esp32"` in this firmware. Local Sim returns `"android"` or `"ios"`. |
@@ -195,7 +195,7 @@ BLE peripheral (advertising profile **`id`** values come from **`peripheral/adv.
 | `scan_disable()` → ok [, err] | Unsubscribe. A Remote Scan that is still open keeps running. |
 | `scan_set_filter([rules])` → ok [, err] | Replace the advertisement filter. No arguments restores the manifest seed. A bad table leaves the previous filter in place. |
 
-Receiving advertisements is legacy-only on ESP32 (31-byte advertising data and scan response). Android and iOS Local Sim also call `on_adv`. iOS rebuilds the payload from the fields it is given, passes a stand-in address rather than the Bluetooth address, and does not separate a scan response. Opt in from `manifest.json`:
+Receiving advertisements is legacy-only on ESP32 (31-byte advertising data and scan response). Android and iOS Local Sim also call `on_adv`. Reports are not split into a scan response, so `is_scan_rsp` is false. When an Android scan record is longer than 31 bytes, observe keeps the leading legacy advertisement and drops the tail. iOS rebuilds the payload from the fields it is given, passes a stand-in address rather than the Bluetooth address, and does not separate a scan response. Opt in from `manifest.json`:
 
 ```json
 "peripheral": {

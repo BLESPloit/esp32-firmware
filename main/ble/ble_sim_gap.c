@@ -848,19 +848,8 @@ int ble_sim_gap_event(struct ble_gap_event *event, void *arg)
         WS_LOGI(TAG, "notify_tx; conn=%d attr=%d status=%d indication=%d",
                  event->notify_tx.conn_handle, event->notify_tx.attr_handle,
                  event->notify_tx.status, event->notify_tx.indication);
-        if (event->notify_tx.status == 0) {
-            struct os_mbuf *om;
-            rc = ble_att_svr_read_local(event->notify_tx.attr_handle, &om);
-            if (rc == 0) {
-                uint16_t data_len = OS_MBUF_PKTLEN(om);
-                if (data_len > 0) {
-                    uint8_t data[data_len];
-                    os_mbuf_copydata(om, 0, data_len, data);
-                    ESP_LOG_BUFFER_HEX(TAG, data, data_len);
-                }
-                os_mbuf_free_chain(om);
-            }
-        }
+        // The payload was already snapshotted and logged by the tx queue.
+        // Reading the characteristic here re-enters GATT on the host task.
         ble_sim_txq_on_notify_tx(event->notify_tx.status,
                                  event->notify_tx.indication != 0);
         return 0;
