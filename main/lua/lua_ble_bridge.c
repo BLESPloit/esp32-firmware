@@ -323,6 +323,7 @@ static int lua_adv_disable(lua_State *L) {
     if (!ble_gap_ext_adv_active(inst->instance)) {
         ESP_LOGI(TAG, "adv_disable: instance %d (%s) already stopped", inst->instance, profile_id);
         inst->running = false;
+        ble_sim_sync_csa(NULL);
         lua_pushboolean(L, 1);
         return 1;
     }
@@ -335,6 +336,7 @@ static int lua_adv_disable(lua_State *L) {
     }
 
     inst->running = false;
+    ble_sim_sync_csa(NULL);
     ESP_LOGI(TAG, "adv_disable: stopped profile '%s' on instance %d", profile_id, inst->instance);
     lua_pushboolean(L, 1);
     return 1;

@@ -21,6 +21,10 @@ void        ble_sim_refresh_adv_address(const ble_adv_instance_t *inst);
 int         ble_adv_instance_configure(ble_adv_instance_t *inst);
 esp_err_t   ble_adv_instance_start(ble_adv_instance_t *inst);
 
+// Apply controller CSA from running profiles, plus include when it is about to start.
+// 0 on success or when the selection is unchanged. NimBLE rc if the vendor command fails.
+int         ble_sim_sync_csa(const ble_adv_instance_t *include);
+
 /**
  * Update the simulated GATT characteristic value in RAM (char_context_t) and
  * queue a notify or indication for centrals that have subscribed. Each call

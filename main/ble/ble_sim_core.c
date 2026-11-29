@@ -80,13 +80,16 @@ ble_server_t *ble_server;
 
 static void ble_sim_mark_adv_unconfigured(void)
 {
-    if (!ble_server || !ble_server->adv_set.instances) return;
-    for (uint8_t i = 0; i < ble_server->adv_set.count; i++) {
-        ble_server->adv_set.instances[i].configured = false;
-        ble_server->adv_set.instances[i].adv_data_set = false;
-        ble_server->adv_set.instances[i].scan_rsp_set = false;
-        ble_server->adv_set.instances[i].running = false;
+    if (ble_server && ble_server->adv_set.instances) {
+        for (uint8_t i = 0; i < ble_server->adv_set.count; i++) {
+            ble_server->adv_set.instances[i].configured = false;
+            ble_server->adv_set.instances[i].adv_data_set = false;
+            ble_server->adv_set.instances[i].scan_rsp_set = false;
+            ble_server->adv_set.instances[i].running = false;
+        }
     }
+    // Advertising is down, so initiating PDUs must not stay on CSA #1 either.
+    ble_sim_sync_csa(NULL);
 }
 
 void ble_sim_clear_ext_adv_sets(void)

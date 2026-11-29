@@ -83,6 +83,7 @@ typedef struct {
     bool                legacy_pdu;
     bool                connectable;
     bool                scannable;
+    bool                csa1;          // force Channel Selection Algorithm #1 while this profile runs
     uint8_t             channel_map;   // 0x07 = all three channels
     ble_adv_phy_t       primary_phy;
     ble_adv_phy_t       secondary_phy;

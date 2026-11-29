@@ -3,6 +3,7 @@
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
+#include "host/ble_esp_gap.h"
 #include "host/util/util.h"
 #include "console/console.h"
 #include "services/gap/ble_svc_gap.h"
@@ -243,6 +244,7 @@ static bool parse_adv_profile_entry(cJSON *item, ble_adv_instance_t *inst, uint8
     p->legacy_pdu  = cJSON_IsTrue(cJSON_GetObjectItem(item, "legacy_pdu"));
     p->connectable = cJSON_IsTrue(cJSON_GetObjectItem(item, "connectable"));
     p->scannable   = cJSON_IsTrue(cJSON_GetObjectItem(item, "scannable"));
+    p->csa1        = cJSON_IsTrue(cJSON_GetObjectItem(item, "csa1"));
 
     // channel_map (default: all three)
     cJSON *ch = cJSON_GetObjectItem(item, "channel_map");
@@ -603,6 +605,47 @@ int ble_adv_instance_configure(ble_adv_instance_t *inst)
     return 0;
 }
 
+// Last value sent to the controller. -1 means the vendor command has not been sent.
+static int s_csa_select = -1;
+
+int ble_sim_sync_csa(const ble_adv_instance_t *include)
+{
+    uint8_t select = 0;
+
+    if (include && include->params.csa1) {
+        select = 1;
+    }
+    if (select == 0 && ble_server && ble_server->adv_set.instances) {
+        for (uint8_t i = 0; i < ble_server->adv_set.count; i++) {
+            ble_adv_instance_t *inst = &ble_server->adv_set.instances[i];
+            if (inst->running && inst->params.csa1) {
+                select = 1;
+                break;
+            }
+        }
+    }
+
+    if (s_csa_select == (int)select) {
+        return 0;
+    }
+
+#if MYNEWT_VAL(BLE_HCI_VS)
+    int rc = ble_gap_set_chan_select(select);
+    if (rc != 0) {
+        WS_LOGE(TAG, "ble_gap_set_chan_select(%u) failed %d", select, rc);
+        return rc;
+    }
+#else
+    if (select != 0) {
+        WS_LOGE(TAG, "csa1 requires CONFIG_BT_NIMBLE_VS_SUPPORT");
+        return BLE_HS_ENOTSUP;
+    }
+#endif
+    s_csa_select = select;
+    WS_LOGI(TAG, "Channel selection algorithm set to %s", select ? "CSA #1" : "controller default");
+    return 0;
+}
+
 esp_err_t ble_adv_instance_start(ble_adv_instance_t *inst)
 {
     ble_adv_params_t *p = &inst->params;
@@ -662,10 +705,15 @@ esp_err_t ble_adv_instance_start(ble_adv_instance_t *inst)
         inst->scan_rsp_set = true;
     }
 
-    // Start
+    // ChSel is controller-wide. Apply it before the PDUs go on air, and put it
+    // back if this instance never actually starts.
+    rc = ble_sim_sync_csa(inst);
+    if (rc != 0) return rc;
+
     rc = ble_gap_ext_adv_start(inst->instance, 0, 0);
     if (rc != 0) {
         WS_LOGE(TAG, "Error starting adv (instance %d): %d", inst->instance, rc);
+        ble_sim_sync_csa(NULL);
         return rc;
     }
     inst->running = true;
