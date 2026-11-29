@@ -72,6 +72,7 @@ typedef struct {
     char *model_url; 
     char *source_url;
     char *icon_url;
+    int version; // device library entry content revision; 0 when the manifest has no positive version
 } device_meta_t;
 
 // ─── Lifecycle ───────────────────────────────────────────────────────────────

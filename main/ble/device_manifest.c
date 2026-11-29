@@ -294,6 +294,10 @@ device_meta_t *manifest_extract_meta(const char *device_id, cJSON *m) {
     meta->model_url  = dup_str(cJSON_GetObjectItem(m, "model_url"));
     meta->source_url = dup_str(cJSON_GetObjectItem(m, "source_url"));
 
+    cJSON *ver = cJSON_GetObjectItem(m, "version");
+    if (cJSON_IsNumber(ver) && ver->valueint > 0)
+        meta->version = ver->valueint;
+
     cJSON *assets = cJSON_GetObjectItem(m, "assets");
     cJSON *icon   = assets ? cJSON_GetObjectItem(assets, "icon") : NULL;
     if (cJSON_IsString(icon) && icon->valuestring[0]) {

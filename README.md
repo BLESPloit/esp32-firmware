@@ -4,7 +4,7 @@ ESP32S3 firmware for BLE exploration: device simulation, central role, scanning,
 
 ## Requirements
 
-- [ESP-IDF](https://docs.espressif.com/projects/esp-idf/) (confirmed ESP-IDF 5.3.1)
+- [ESP-IDF](https://docs.espressif.com/projects/esp-idf/) (confirmed ESP-IDF 5.3.3)
 
 ## Build & flash
 

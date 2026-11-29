@@ -61,6 +61,8 @@ static char* scan_devices_folder(void) {
             // if (meta->notes)      cJSON_AddStringToObject(device_obj, "notes",   meta->notes); // may be long
             if (meta->icon_url)    cJSON_AddStringToObject(device_obj, "icon",        meta->icon_url);
             cJSON_AddStringToObject(device_obj, "folder", entry->d_name);
+            if (meta->version > 0)
+                cJSON_AddNumberToObject(device_obj, "version", meta->version);
             cJSON_AddItemToArray(devices_array, device_obj);
 
             device_meta_free(meta);
