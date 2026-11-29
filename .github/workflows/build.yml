@@ -22,7 +22,7 @@ jobs:
             sdkconfig_defaults: "sdkconfig.defaults"
 
     container:
-      image: espressif/idf:v5.3.1
+      image: espressif/idf:v5.3.3
 
     defaults:
       run:

@@ -1,4 +1,4 @@
-# LilyGO T-QT Pro — SPIRAM quad, 4 MB flash, round 128x128 panel
+# LilyGO T-QT Pro — SPIRAM quad, 4 MB flash, square 128x128 panel
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.4m.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.4m.csv"
 CONFIG_ESP_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
